@@ -14,6 +14,14 @@ const val TYPE_FILE_META  = 5.toByte() // "File Metadata"
 const val TYPE_FILE_CHUNK = 6.toByte() // "File Data Chunk"
 const val TYPE_FILE_ACK   = 7.toByte() // "File Chunk ACK"
 
+// FILE TRANSFER RESUME PACKET TYPES (PHASE 5)
+const val TYPE_FILE_RESUME_REQ  = 8.toByte() // "File Resume Request"
+const val TYPE_FILE_RESUME_RESP = 9.toByte() // "File Resume Response"
+
+// FILE TRANSFER INTEGRITY VERIFICATION PACKET TYPES (PHASE 6)
+const val TYPE_FILE_HASH        = 10.toByte() // "File Expected SHA-256 Hash"
+const val TYPE_FILE_VERIFY_ACK  = 11.toByte() // "File Integrity Verification ACK"
+
 // A data class to hold the unpacked info
 data class AodvPacket(
     val type: Byte,

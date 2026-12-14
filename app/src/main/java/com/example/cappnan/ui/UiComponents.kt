@@ -122,6 +122,18 @@ fun HomeScreen(
 
 
 // --- SCREEN 3: CHAT ---
+private sealed interface ChatTimelineEntry {
+    val timestamp: Long
+
+    data class TextItem(val message: ChatMessage) : ChatTimelineEntry {
+        override val timestamp: Long get() = message.timestamp
+    }
+
+    data class FileItem(val transfer: com.example.cappnan.FileTransferEntity) : ChatTimelineEntry {
+        override val timestamp: Long get() = transfer.timestamp
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -131,33 +143,71 @@ fun ChatScreen(
     onBack: () -> Unit,
     onAttachFileClick: (() -> Unit)? = null,
     selectedFileMetadata: com.example.cappnan.FileMetadata? = null,
-    onClearSelectedFile: (() -> Unit)? = null
+    onClearSelectedFile: (() -> Unit)? = null,
+    activeFileTransfer: com.example.cappnan.FileTransferEntity? = null,
+    isOutboundTransfer: Boolean = false,
+    fileTransfers: List<com.example.cappnan.FileTransferEntity> = emptyList(),
+    myNodeId: Int = 0,
+    onOpenReceivedFile: ((com.example.cappnan.FileTransferEntity) -> Unit)? = null,
+    onShareReceivedFile: ((com.example.cappnan.FileTransferEntity) -> Unit)? = null,
+    onSaveReceivedFile: ((com.example.cappnan.FileTransferEntity) -> Unit)? = null
 ) {
     var textState by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    val effectiveTransfers = remember(fileTransfers, activeFileTransfer) {
+        if (fileTransfers.isNotEmpty()) fileTransfers else listOfNotNull(activeFileTransfer)
+    }
+    val timelineEntries = remember(messages, effectiveTransfers) {
+        (messages.map { ChatTimelineEntry.TextItem(it) } +
+            effectiveTransfers.map { ChatTimelineEntry.FileItem(it) })
+            .sortedBy { it.timestamp }
+    }
+
+    LaunchedEffect(timelineEntries.size) {
+        if (timelineEntries.isNotEmpty()) listState.animateScrollToItem(timelineEntries.size - 1)
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(peerName) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, null) } },
-                actions = {
-                    if (onAttachFileClick != null) {
-                        IconButton(onClick = onAttachFileClick) {
-                            Icon(Icons.Default.Add, contentDescription = "Attach File")
-                        }
-                    }
-                }
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, null) } }
             )
         }
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
+        ) {
             LazyColumn(modifier = Modifier.weight(1f).padding(8.dp), state = listState) {
-                items(messages) { msg -> MessageBubble(msg) }
+                items(
+                    count = timelineEntries.size,
+                    key = { index ->
+                        when (val entry = timelineEntries[index]) {
+                            is ChatTimelineEntry.FileItem -> "file_${entry.transfer.transferId}"
+                            is ChatTimelineEntry.TextItem -> "msg_${index}_${entry.timestamp}"
+                        }
+                    }
+                ) { index ->
+                    when (val entry = timelineEntries[index]) {
+                        is ChatTimelineEntry.TextItem -> MessageBubble(entry.message)
+                        is ChatTimelineEntry.FileItem -> {
+                            val transfer = entry.transfer
+                            val isOutbound = if (myNodeId != 0) transfer.senderId == myNodeId else isOutboundTransfer
+                            FileTransferHistoryCard(
+                                transfer = transfer,
+                                isOutbound = isOutbound,
+                                onOpenReceivedFile = onOpenReceivedFile,
+                                onShareReceivedFile = onShareReceivedFile,
+                                onSaveReceivedFile = onSaveReceivedFile
+                            )
+                        }
+                    }
+                }
             }
 
             if (selectedFileMetadata != null) {
@@ -197,17 +247,196 @@ fun ChatScreen(
             }
 
             Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onAttachFileClick != null) {
+                    IconButton(onClick = onAttachFileClick) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Attach File",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
                 TextField(
                     value = textState, onValueChange = { textState = it },
                     modifier = Modifier.weight(1f), placeholder = { Text("Type...") },
                     shape = RoundedCornerShape(24.dp),
                     colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent)
                 )
-                IconButton(onClick = { if(textState.isNotBlank()) { onSendMessage(textState); textState = "" } }) {
-                    Icon(Icons.Default.Send, null, tint = MaterialTheme.colorScheme.primary)
+                val canSend = textState.isNotBlank() || selectedFileMetadata != null
+                IconButton(
+                    onClick = {
+                        if (canSend) {
+                            onSendMessage(textState)
+                            textState = ""
+                        }
+                    },
+                    enabled = canSend
+                ) {
+                    Icon(
+                        Icons.Default.Send,
+                        contentDescription = "Send",
+                        tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+fun FileTransferHistoryCard(
+    transfer: com.example.cappnan.FileTransferEntity,
+    isOutbound: Boolean,
+    onOpenReceivedFile: ((com.example.cappnan.FileTransferEntity) -> Unit)? = null,
+    onShareReceivedFile: ((com.example.cappnan.FileTransferEntity) -> Unit)? = null,
+    onSaveReceivedFile: ((com.example.cappnan.FileTransferEntity) -> Unit)? = null
+) {
+    val pct = if (transfer.totalChunks > 0) {
+        (transfer.transferredChunks * 100) / transfer.totalChunks
+    } else {
+        100
+    }
+    val statusText = when (transfer.status) {
+        "PENDING" -> "Pending"
+        "SENDING", "IN_PROGRESS" -> "Sending... $pct%"
+        "RECEIVING" -> "Receiving... $pct%"
+        "VERIFYING" -> "Verifying integrity..."
+        "COMPLETED", "RECEIVED" -> if (isOutbound) {
+            if (transfer.integrityStatus == com.example.cappnan.IntegrityStatus.VERIFIED) {
+                "Delivered & Verified ($pct%)"
+            } else {
+                "Delivered ($pct%)"
+            }
+        } else {
+            if (transfer.integrityStatus == com.example.cappnan.IntegrityStatus.VERIFIED) {
+                "Received & Verified"
+            } else {
+                "Received"
+            }
+        }
+        "INTEGRITY_FAILED" -> "Integrity check failed"
+        "NEEDS_INTERVENTION" -> "Source file unavailable"
+        "FAILED" -> "Failed"
+        else -> transfer.status
+    }
+
+    val resolvedMime = remember(transfer.fileName, transfer.mimeType) {
+        com.example.cappnan.ReceivedFileAccessManager.resolveMimeType(transfer.fileName, transfer.mimeType)
+    }
+    val (badgeLabel, badgeColor) = mimeBadgeInfo(resolvedMime)
+    val canOpenShareSave = !isOutbound &&
+        com.example.cappnan.ReceivedFileAccessManager.isTransferVerifiedAndComplete(transfer)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        contentAlignment = if (isOutbound) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Card(
+            modifier = Modifier
+                .widthIn(min = 220.dp, max = 310.dp)
+                .then(
+                    if (canOpenShareSave && onOpenReceivedFile != null) {
+                        Modifier.clickable { onOpenReceivedFile(transfer) }
+                    } else {
+                        Modifier
+                    }
+                ),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        color = badgeColor,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = transfer.fileName,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${formatReadableSize(transfer.fileSize)} • $resolvedMime",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${transfer.transferredChunks}/${transfer.totalChunks} chunks • $statusText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (canOpenShareSave &&
+                    (onOpenReceivedFile != null || onShareReceivedFile != null || onSaveReceivedFile != null)
+                ) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onOpenReceivedFile != null) {
+                            TextButton(onClick = { onOpenReceivedFile(transfer) }) {
+                                Text("Open")
+                            }
+                        }
+                        if (onShareReceivedFile != null) {
+                            TextButton(onClick = { onShareReceivedFile(transfer) }) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Share")
+                            }
+                        }
+                        if (onSaveReceivedFile != null) {
+                            TextButton(onClick = { onSaveReceivedFile(transfer) }) {
+                                Text("Save")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun mimeBadgeInfo(mimeType: String): Pair<String, Color> {
+    val lower = mimeType.lowercase(java.util.Locale.ROOT)
+    return when {
+        lower == "application/pdf" -> "PDF" to Color(0xFFD32F2F)
+        lower.startsWith("image/") -> "IMG" to Color(0xFF1976D2)
+        lower.startsWith("video/") -> "VID" to Color(0xFF7B1FA2)
+        lower.startsWith("audio/") -> "AUD" to Color(0xFFF57C00)
+        lower.startsWith("text/") || lower == "application/json" -> "TXT" to Color(0xFF388E3C)
+        lower.contains("zip") || lower.contains("compressed") -> "ZIP" to Color(0xFF5D4037)
+        else -> "FILE" to Color(0xFF455A64)
+    }
+}
+
+private fun formatReadableSize(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     }
 }
 

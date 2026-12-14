@@ -20,6 +20,22 @@ interface FileTransferDao {
     @Query("SELECT * FROM file_transfers ORDER BY timestamp DESC")
     fun getAllTransfers(): Flow<List<FileTransferEntity>>
 
-    @Query("SELECT * FROM file_transfers WHERE status IN ('PENDING', 'IN_PROGRESS') ORDER BY timestamp ASC")
+    @Query(
+        """
+        SELECT * FROM file_transfers
+        WHERE (senderId = :myNodeId AND receiverId = :peerId)
+           OR (senderId = :peerId AND receiverId = :myNodeId)
+        ORDER BY timestamp ASC
+        """
+    )
+    fun observeTransfersForPeer(myNodeId: Int, peerId: Int): Flow<List<FileTransferEntity>>
+
+    @Query("SELECT * FROM file_transfers WHERE status IN ('PENDING', 'IN_PROGRESS', 'SENDING', 'RECEIVING', 'VERIFYING') ORDER BY timestamp ASC")
     suspend fun getIncompleteTransfers(): List<FileTransferEntity>
+
+    @Query("SELECT * FROM file_transfers WHERE senderId = :senderId AND status IN ('PENDING', 'IN_PROGRESS', 'SENDING', 'VERIFYING') ORDER BY timestamp ASC")
+    suspend fun getIncompleteOutboundTransfers(senderId: Int): List<FileTransferEntity>
+
+    @Query("SELECT * FROM file_transfers WHERE receiverId = :receiverId AND status IN ('PENDING', 'IN_PROGRESS', 'RECEIVING', 'VERIFYING') ORDER BY timestamp ASC")
+    suspend fun getIncompleteInboundTransfers(receiverId: Int): List<FileTransferEntity>
 }

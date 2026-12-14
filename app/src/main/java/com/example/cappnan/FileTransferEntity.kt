@@ -14,5 +14,10 @@ data class FileTransferEntity(
     val transferredChunks: Int = 0,
     val status: String,
     val localFilePath: String? = null,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val mimeType: String? = null,
+    val completedChunkIndices: String = "",
+    val lastUpdated: Long = timestamp,
+    val expectedSha256: String? = null,
+    val integrityStatus: String = "PENDING"
 )
